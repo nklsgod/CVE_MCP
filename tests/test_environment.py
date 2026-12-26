@@ -1,33 +1,19 @@
+"""The environment stays on this computer: the server cannot see it, and the local program never sends it."""
+
 import logging
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from threat_intel_mcp import environment as env_module
-from threat_intel_mcp.settings import Settings
+from threat_intel_mcp import local
+from threat_intel_mcp.http import Http
 
-from .conftest import CVE, NVD, CVE_ORG, TEST_CONFIG
+from .conftest import CVE, CVE_ORG, EPSS, KEV, MSRC, NVD, OSV, REDHAT
 
-pytestmark = pytest.mark.anyio
-
-
-@pytest.fixture
-def run(call, tmp_path):
-    """Write an environment file and call a tool with it."""
-    path = tmp_path / "environment.yaml"
-
-    async def go(text: str | None, tool="match_environment", **args):
-        if text is not None:
-            path.write_text(text, encoding="utf-8")
-        settings = Settings(environment_file=path, config=TEST_CONFIG)
-        result = await call(tool, settings, cve_id=CVE, **args)
-        assert not result.is_error, result.content
-        return result.structured_content
-
-    return go
-
-
-SECRETS = ["ZZVENDOR", "ZZNOTE", "ZZCONTROL", "ZZSIEM", "ZZLANG", "ZZPOLICY", "ZZUNRELATED", "7731", "zzexposure"]
+ROOT = Path(__file__).parent.parent
+SECRETS = ["ZZVENDOR", "ZZNOTE", "ZZCONTROL", "ZZSIEM", "ZZLANG", "ZZPOLICY", "ZZUNRELATED", "7731"]
 FULL = """
 products:
   - {vendor: Apache, product: Log4j2, version: "2.14.1", count: 7731, exposure: internet, note: ZZNOTE}
@@ -37,110 +23,190 @@ controls:
   - {name: Other control, applies_to: [ZZUNRELATED]}
 detection:
   - {tool: ZZSIEM, query_language: ZZLANG}
-policies: {patch_deadline_days: {critical: 7}}
+policies: {patch_deadline_days: {critical: 7, actively_exploited: 2}}
 notes: ZZNOTE general
 """
 
 
-async def test_no_environment_data_leaves_the_machine(run, web, caplog, capfd):
-    caplog.set_level(logging.INFO)
-    data = await run(FULL, "research_cve", include_environment=True)
-    assert data["environment"]["result"] == "affected_per_own_data"
+def leaks(text: str) -> list[str]:
+    return [s for s in SECRETS if s.lower() in text.lower()]
 
-    def leaks(text: str) -> list[str]:
-        return [s for s in SECRETS if s.lower() in text.lower()]
 
-    sent = [f"{r.method} {r.url} {dict(r.headers)} {r.content!r}" for r in web.requests]
-    assert len(sent) > 10
-    assert leaks("\n".join(sent)) == []
-    cached = "\n".join(k + v.url + v.body.decode("utf-8", "replace") for k, (_, v) in web.client._cache.items())
-    assert cached and leaks(cached) == []
+# --- The MCP server
+
+
+def test_server_process_never_loads_the_environment_code():
+    code = "import sys, threat_intel_mcp.__main__; print([m for m in sys.modules if m.startswith('threat_intel_mcp')])"
+    loaded = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
+    assert "threat_intel_mcp.server" in loaded
+    assert "threat_intel_mcp.environment" not in loaded and "threat_intel_mcp.local" not in loaded
+
+
+@pytest.mark.anyio
+async def test_server_ignores_an_existing_environment_file(call, tmp_path, monkeypatch, capfd):
+    path = tmp_path / "environment.yaml"
+    path.write_text(FULL)
+    (tmp_path / ".threat-intel").mkdir()
+    (tmp_path / ".threat-intel" / "environment.yaml").write_text(FULL)
+    monkeypatch.setenv("THREAT_INTEL_ENV_FILE", str(path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    opened = []
+    sys.addaudithook(lambda event, args: opened.append(str(args[0])) if event == "open" else None)
+    for tool in ("get_cve_facts", "get_advisories", "find_exploits", "search_community", "research_cve"):
+        result = await call(tool)
+        assert not result.is_error and leaks(result.model_dump_json()) == []
+    assert not [f for f in opened if "environment.yaml" in f]
+    # The environment is not even accepted as an input.
+    refused = await call("research_cve", cve_id=CVE, include_environment=True)
+    assert "environment" not in (refused.structured_content or {})
     output = capfd.readouterr()
-    assert leaks(caplog.text + output.out + output.err) == []
+    assert leaks(output.out + output.err) == []
 
-    # The requests are the same without any environment.
-    with_environment = sorted(str(r.url) for r in web.requests)
+
+def test_client_configurations_do_not_pass_the_file():
+    for name in (".mcp.json", ".vscode/mcp.json", ".env.example"):
+        assert "THREAT_INTEL_ENV_FILE" not in (ROOT / name).read_text()
+
+
+# --- The local program
+
+
+@pytest.fixture
+def run(web, tmp_path, capsys):
+    """Run the local program like a person in their own terminal."""
+    path = tmp_path / "environment.yaml"
+
+    def go(text: str | None = FULL, *args: str, lang="en", code=0, **env: str) -> str:
+        if text is not None:
+            path.write_text(text, encoding="utf-8")
+        web.client = web.http()
+        env = {"THREAT_INTEL_ENV_FILE": str(path), **env}
+        assert local.run([CVE, "--lang", lang, *args], env, True, web.client) == code
+        output = capsys.readouterr()
+        return output.out if code == 0 else output.err
+
+    return go
+
+
+def test_local_program_sends_nothing_but_the_cve_id(run, web, caplog):
+    caplog.set_level(logging.DEBUG)
+    report = run()
+    assert "AFFECTED according to your data" in report and "ZZCONTROL" in report  # It was really used.
+    sent = [f"{r.method} {r.url} {dict(r.headers)} {r.content!r}" for r in web.requests]
+    assert {r.url.host for r in web.requests} == {NVD, CVE_ORG, EPSS, KEV, MSRC, REDHAT, OSV}
+    assert leaks("\n".join(sent)) == [] and leaks(caplog.text) == []
+    assert leaks("".join(k + f.body.decode() for k, (_, f) in web.client._cache.items())) == []
+    before = [str(r.url) for r in web.requests]
     web.requests.clear()
-    await run(None, "research_cve", include_environment=False)
-    assert sorted(str(r.url) for r in web.requests) == with_environment
+    run("products: []")
+    assert sorted(str(r.url) for r in web.requests) == sorted(before)
 
 
-async def test_file_is_not_read_unless_requested(run, monkeypatch):
-    def fail(path):
-        raise AssertionError("environment was read")
+def test_file_is_read_after_the_connection_is_closed(run, monkeypatch):
+    events = []
+    close, load = Http.aclose, local.load_model
 
-    monkeypatch.setattr(env_module, "load_environment", fail)
-    data = await run(FULL, "research_cve")
-    assert data["environment"]["state"] == "not_requested" and data["environment"]["own_evidence"] == []
+    async def closing(self):
+        events.append("closed")
+        await close(self)
 
-
-async def test_unexpected_errors_do_not_log_own_data(run, monkeypatch, caplog):
-    def fail(*args):
-        raise RuntimeError("ZZNOTE")
-
-    monkeypatch.setattr(env_module, "match_environment", fail)
-    data = await run(FULL)
-    assert data["environment"]["state"] == "invalid"
-    assert "ZZNOTE" not in caplog.text + str(data)
-
-
-async def test_match_returns_only_relevant_entries_with_evidence(run):
-    data = await run(FULL)
-    env = data["environment"]
-    assert env["state"] == "checked"
-    [match] = env["matches"]
-    assert match["verdict"] == "affected_per_own_data" and match["reason"]
-    own, external = match["evidence"]
-    quoted = next(e for e in data["evidence"] if e["id"] == external)
-    assert "2.15.0" in quoted["untrusted_excerpt"]
-    assert own == "E1" and env["own_evidence"][0]["content"]["count"] == 7731
-    assert {e["label"] for e in env["own_evidence"]} == {"own statement"}
-    assert "ZZUNRELATED" not in str(env) and "Other control" not in str(env)
+    monkeypatch.setattr(Http, "aclose", closing)
+    monkeypatch.setattr(local, "load_model", lambda *a: events.append("read") or load(*a))
+    run()
+    assert events == ["closed", "read"]
 
 
 @pytest.mark.parametrize(
-    ("product", "verdict"),
+    ("env", "interactive"), [({"CLAUDECODE": "1"}, True), ({"TERM_PROGRAM": "vscode"}, True), ({}, False)]
+)
+def test_refuses_terminals_that_an_assistant_can_read(web, tmp_path, capsys, env, interactive):
+    path = tmp_path / "environment.yaml"
+    path.write_text(FULL)
+    code = local.run([CVE, "--lang", "en"], {"THREAT_INTEL_ENV_FILE": str(path), **env}, interactive, web.http())
+    output = capsys.readouterr()
+    assert code == 2 and output.out == "" and "Refused" in output.err and web.requests == []
+
+
+@pytest.mark.parametrize("marker", [".git", ".mcp.json", ".vscode", ".claude"])
+def test_refuses_project_folders(run, web, tmp_path, marker):
+    (tmp_path / marker).mkdir()
+    assert "project folder" in run(code=2) and web.requests == []
+
+
+@pytest.mark.parametrize("folder", ["OneDrive - Example Corp", "Dropbox", "iCloudDrive", "Nextcloud"])
+def test_refuses_synced_folders_for_input_and_output(run, web, tmp_path, folder):
+    synced = tmp_path / folder / "sub"
+    synced.mkdir(parents=True)
+    (synced / "environment.yaml").write_text(FULL)
+    assert "synced" in run(None, code=2, THREAT_INTEL_ENV_FILE=str(synced / "environment.yaml"))
+    assert "synced" in run(FULL, "--output", str(synced / "report.md"), code=2)
+    assert web.requests == [] and not (synced / "report.md").exists()
+
+
+def test_output_file_is_private(run, tmp_path):
+    target = tmp_path / "report.md"
+    assert "ZZNOTE" not in run(FULL, "--output", str(target))
+    assert "ZZNOTE" in target.read_text(encoding="utf-8")
+    if sys.platform != "win32":
+        assert target.stat().st_mode & 0o077 == 0
+
+
+def test_report_shows_relevant_entries_with_evidence(run):
+    report = run()
+    assert "2 days [E3]" in report and "actively exploited" in report
+    assert "ZZUNRELATED" not in report and "Other control" not in report
+    assert "formatMsgNoLookups" in report
+    listed = report.split("## Sources")[1]
+    for evidence_id in ("S1", "E1", "E2", "E3", "E4", "E5"):
+        assert evidence_id == "S1" or f"- {evidence_id}:" in listed
+    german = run(lang="de")
+    assert "BETROFFEN laut deinen Angaben" in german and "eigene Angabe" in german
+
+
+@pytest.mark.parametrize(
+    ("product", "expected"),
     [
-        ('{product: Log4j2, version: "2.14.1"}', "affected_per_own_data"),
-        ("{vendor: Apache, product: Log4j2}", "possibly_affected"),
-        ('{vendor: Apache, product: Log4j2, version: "2.14.1-1ubuntu1"}', "possibly_affected"),
-        ('{vendor: Debian, product: Log4j2, version: "2.14.1"}', "possibly_affected"),
-        ('{vendor: Apache, product: Log4j, version: "2.14.1"}', "possibly_affected"),
-        ('{vendor: Apache, product: Log4j2, version: "2.17.1"}', "no_match"),
+        ('{product: Log4j2, version: "2.14.1"}', "AFFECTED according to your data"),
+        ("{vendor: Apache, product: Log4j2}", "you entered no version"),
+        ('{vendor: Apache, product: Log4j2, version: "2.14.1-1ubuntu1"}', "cannot be compared reliably"),
+        ('{vendor: Debian, product: Log4j2, version: "2.14.1"}', "only similar"),
+        ('{vendor: Apache, product: Log4j, version: "2.14.1"}', "only similar"),
+        ('{vendor: Apache, product: Log4j2, version: "2.17.1"}', "outside the listed ranges"),
+        ("{product: Tomcat, version: '9'}", "This does not mean that you are not affected"),
     ],
 )
-async def test_verdicts(run, product, verdict):
-    env = (await run(f"products: [{product}]"))["environment"]
-    assert env["result"] == verdict and env["matches"][0]["reason"]
+def test_verdicts(run, product, expected):
+    assert expected in run(f"products: [{product}]")
 
 
-async def test_no_match_never_means_not_affected(run):
-    env = (await run("products: [{product: Tomcat, version: '9'}]"))["environment"]
-    assert env["result"] == "no_match" and env["matches"] == []
-    assert "does not mean the environment is not affected" in env["note"]
+def test_gaps(run):
+    report = run("products: [{product: Log4j2}]")
+    assert "no version entered" in report and "no control entered" in report and "no patch deadline" in report
 
 
-async def test_no_cve_data(run, web):
+def test_unknown_cve_and_failed_sources(run, web):
+    web.routes[REDHAT] = OSError("down")
+    assert "AFFECTED" in run()
     web.absent()
-    env = (await run(FULL))["environment"]
-    assert env["state"] == "no_cve_data" and env["result"] is None and env["matches"] == []
+    assert "Neither NVD nor CVE.org" in run()
 
 
-async def test_missing_file(call, run, tmp_path, monkeypatch):
-    assert (await run(None))["environment"]["errors"] == ["file not found"]
-    monkeypatch.chdir(tmp_path)
-    data = (await call("match_environment")).structured_content
-    assert data["environment"]["state"] == "not_configured"
+def test_terminal_codes_in_fetched_text_are_removed(run, web):
+    web.routes[REDHAT]["mitigation"]["value"] = "\x1b]0;evil\x07\x1b[2Jtext"
+    assert "\x1b" not in run() and "\x07" not in run()
 
 
-async def test_empty_file_is_valid(run):
-    env = (await run("# nothing yet\n"))["environment"]
-    assert env["state"] == "checked" and env["result"] == "no_match"
+def test_empty_file_and_example_are_valid(run):
+    assert "NO MATCH" in run("# nothing yet\n")
+    assert "Result" in run((ROOT / "environment.example.yaml").read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize(
     ("text", "error"),
     [
+        (None, "file not found"),
         ("products: [{product: a, version: 2.10}]", "products[0].version: Value error, put the version in quotes"),
         ("products: [{product: a, verson: '1'}]", "products[0].verson: unknown field"),
         ("products: [{vendor: ZZVENDOR}]", "products[0].product: Field required"),
@@ -152,42 +218,11 @@ async def test_empty_file_is_valid(run):
         ("notes: !!python/object/apply:os.system ['echo ZZVENDOR']", "invalid YAML"),
     ],
 )
-async def test_errors_name_the_field_but_not_the_value(run, text, error):
-    data = await run(text, "research_cve", include_environment=True)
-    env = data["environment"]
-    assert env["state"] == "invalid" and error in env["errors"][0]
-    assert "ZZVENDOR" not in str(env)
-    assert data["facts"]  # The rest of the answer still works.
+def test_errors_name_the_field_but_not_the_value(run, text, error):
+    message = run(text, code=2)
+    assert error in message and "ZZVENDOR" not in message
 
 
-async def test_changes_apply_without_restart(web, tmp_path):
-    from mcp.client.client import Client
-
-    from threat_intel_mcp.server import build_server
-
-    path = tmp_path / "environment.yaml"
-    server = build_server(web.http(), Settings(environment_file=path, config=TEST_CONFIG))
-    async with Client(server) as client:
-        for version, verdict in (("2.14.1", "affected_per_own_data"), ("2.17.1", "no_match")):
-            path.write_text(f"products: [{{product: Log4j2, version: '{version}'}}]")
-            result = await client.call_tool("match_environment", {"cve_id": CVE})
-            assert result.structured_content["environment"]["result"] == verdict
-
-
-async def test_sensitive_notes_are_removed_from_the_answer(run):
-    note = "Host 10.1.2.3, ask bob@corp.example.com, password: hunter2"
-    env = (await run(f"products: [{{product: Log4j2, version: '10.0.17763.1', note: '{note}'}}]"))["environment"]
-    content = env["own_evidence"][0]["content"]
-    assert content["version"] == "10.0.17763.1"
-    assert not any(s in content["note"] for s in ("10.1.2.3", "bob@", "hunter2"))
-
-
-async def test_example_file_is_valid(run):
-    example = Path(__file__).parent.parent / "environment.example.yaml"
-    env = (await run(example.read_text(encoding="utf-8")))["environment"]
-    assert env["state"] == "checked"
-
-
-async def test_match_environment_only_asks_the_record_sources(run, web):
-    await run(FULL)
-    assert {r.url.host for r in web.requests} == {NVD, CVE_ORG}
+def test_invalid_cve_id(web, capsys):
+    assert local.run([CVE, "nonsense"], {}, True, web.http()) == 2
+    assert "Invalid CVE ID" in capsys.readouterr().err and web.requests == []

@@ -4,11 +4,9 @@ import asyncio
 import logging
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
-from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from .environment import EnvironmentReport, check_environment
 from .http import SourceError
 from .models import (
     NOTICE,
@@ -21,7 +19,6 @@ from .models import (
     SkippedSource,
     Sources,
 )
-from .sanitize import EXCERPT_LIMIT, clean_text, json_excerpt
 from .sources.base import Context, Item, Source, SourceResult
 
 log = logging.getLogger(__name__)
@@ -62,7 +59,6 @@ class Report(BaseModel):
     references: list[Reference]
     references_total_all_sources: int
     evidence: list[Evidence]
-    environment: EnvironmentReport
     sources: Sources
 
 
@@ -155,55 +151,26 @@ def _conflicts(facts: list[Fact]) -> list[Conflict]:
     return conflicts
 
 
-def _with_match_evidence(
-    collected: Collected, environment_file: Path | None
-) -> tuple[Collected, EnvironmentReport, list[Item]]:
-    """Compare the environment and add an excerpt with exactly the statement behind each match."""
-    affected = [a for _, r in collected.results for a in r.affected]
-    report, links = check_environment(environment_file, affected)
-    added: dict[tuple[str, str], Item] = {}
-    items = []
-    for _, item, statement in links:
-        text, truncated = clean_text(json_excerpt(statement), EXCERPT_LIMIT)
-        quote = added.setdefault(
-            (item.source, text), replace(item, excerpt=text, truncated=truncated, item_url=None)
-        )
-        items.append(quote)
-    if added:
-        extra = ("environment match", SourceResult(items=list(added.values())))
-        collected = replace(collected, results=[*collected.results, extra])
-    return collected, report, items
-
-
 def build_report(
     cve_id: str,
     collected: Collected,
     *,
     expected: Collection[str],
     only: Collection[str] | None = None,
-    with_links: bool = True,
-    environment_file: Path | None = None,
-    match: bool = False,
 ) -> Report:
     """Merge the results.
 
     `expected` lists the fields to report as undocumented when missing. `only` keeps just these
     fields and the evidence they need.
     """
-    environment = EnvironmentReport(state="not_requested", note="The environment was not part of this request.")
-    match_items: list[Item] = []
-    if match:
-        collected, environment, match_items = _with_match_evidence(collected, environment_file)
-
     results = []
     for name, result in collected.results:
         findings = [f for f in result.findings if only is None or f.field in only]
-        links = result.links if with_links else []
         items = result.items
         if only is not None:
-            needed = {*(i for f in findings for i in f.items), *(link.item for link in links), *match_items}
+            needed = {*(i for f in findings for i in f.items), *(link.item for link in result.links)}
             items = [i for i in items if i in needed]
-        results.append((name, replace(result, items=items, findings=findings, links=links)))
+        results.append((name, replace(result, items=items, findings=findings)))
     collected = replace(collected, results=results)
 
     ids: dict[Item, str] = {}
@@ -226,8 +193,6 @@ def build_report(
                     item_url_derived=item.item_url_derived and item.item_url is not None,
                 )
             )
-    for own, item in zip(environment.matches, match_items, strict=True):
-        own.evidence.append(ids[item])
     facts = _merge(
         [
             Fact(field=f.field, value=f.value, evidence=[ids[i] for i in f.items])
@@ -268,6 +233,5 @@ def build_report(
         references=ordered[:MAX_REFERENCES],
         references_total_all_sources=len(references),
         evidence=evidence,
-        environment=environment,
         sources=collected.sources,
     )

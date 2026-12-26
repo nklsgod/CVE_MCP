@@ -1,4 +1,8 @@
-"""MCP server definition: six read-only tools and one prompt."""
+"""MCP server definition: five read-only tools and one prompt.
+
+The server has no access to the user's environment. Its answers go to the language model of the client,
+so environment data must not exist in this process. See local.py. Tests check that.
+"""
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -136,31 +140,8 @@ def build_server(http: Http | None = None, settings: Settings | None = None) -> 
         cve, collected = await gather(cve_id, community, days)
         return build_report(cve, collected, expected=())
 
-    @server.tool(title="Match own environment", annotations=READ_ONLY)
-    async def match_environment(cve_id: CveId) -> Report:
-        """Compare a CVE with the user's own environment file. Call it only if the user asks about their environment.
-
-        The comparison runs locally, and only the CVE ID is sent to NVD and CVE.org. Returns relevant entries only.
-        "no_match" never means "not affected".
-        """
-        cve, collected = await gather(cve_id, RECORDS)
-        return build_report(
-            cve,
-            collected,
-            expected=(),
-            only=(),
-            with_links=False,
-            match=True,
-            environment_file=settings.environment_file,
-        )
-
     @server.tool(title="Full CVE research", annotations=READ_ONLY)
-    async def research_cve(
-        cve_id: CveId,
-        include_environment: Annotated[
-            bool, Field(description="Also compare with the user's environment file. Only if the user asks for it.")
-        ] = False,
-    ) -> Report:
+    async def research_cve(cve_id: CveId) -> Report:
         """Collect everything for a full CVE analysis in one call: facts, advisories, exploits and community signals.
 
         Best choice for "analyse this CVE", because all evidence shares one ID range. Can take up to 40 seconds.
@@ -170,22 +151,16 @@ def build_server(http: Http | None = None, settings: Settings | None = None) -> 
             cve,
             collected,
             expected=(*FACT_FIELDS, *ADVISORY_FIELDS, *EXPLOIT_FIELDS),
-            match=include_environment,
-            environment_file=settings.environment_file,
         )
 
     @server.prompt(title="Analyse a CVE")
     def analyze_cve(
         cve_id: Annotated[str, Field(description="CVE ID, e.g. CVE-2021-44228")],
-        include_environment: Annotated[str, Field(description="true or false (default): use environment.yaml")] = "",
         language: Annotated[str, Field(description="Answer language, e.g. German. Default: the user's")] = "",
     ) -> str:
-        """Cited CVE analysis in a fixed format with eight sections."""
-        flag = include_environment.strip().lower()
+        """Cited CVE analysis in a fixed format with seven sections."""
         try:
-            if flag not in ("", "true", "false", "yes", "no", "ja", "nein"):
-                raise ValueError("include_environment must be true or false")
-            return analysis_prompt(parse_cve_id(cve_id), flag in ("true", "yes", "ja"), check_language(language))
+            return analysis_prompt(parse_cve_id(cve_id), check_language(language))
         except ValueError as exc:
             raise MCPError(code=INVALID_PARAMS, message=str(exc)) from None
 

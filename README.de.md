@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-Ein MCP-Server für Security-Analysten. Du gibst eine CVE ein und bekommst eine belegte Analyse: wie sie ausgenutzt wird, was ein Angreifer dafür braucht, welche Compensating Controls es gibt, ob sie aktiv ausgenutzt wird und auf Wunsch, was sie für deine Umgebung bedeutet.
+Ein MCP-Server für Security-Analysten. Du gibst eine CVE ein und bekommst eine belegte Analyse: wie sie ausgenutzt wird, was ein Angreifer dafür braucht, welche Compensating Controls es gibt, und ob sie aktiv ausgenutzt wird. Ein eigenes Programm zeigt, was sie für deine Umgebung bedeutet, ohne dass diese Daten je an ein Sprachmodell gehen.
 
 Der Server sammelt nur Belege. Die Analyse schreibt das Sprachmodell in deinem Client (GitHub Copilot oder Claude Code). Alle Tools lesen nur. Der Server läuft über stdio, öffnet keinen Port und ruft selbst kein Sprachmodell auf.
 
@@ -54,30 +54,30 @@ Beispielfragen:
 - „Analysiere CVE-2021-44228.“
 - „Welche Workarounds nennt der Hersteller für CVE-2020-1350?“
 - „Gibt es öffentliche Exploits für CVE-2024-3094?“
-- „Was bedeutet CVE-2021-44228 für meine Umgebung?“
 
-Der Prompt `analyze_cve` liefert ein festes Format mit acht Abschnitten. In Claude Code:
+Für deine eigene Umgebung nutzt du statt des Chats [`threat-intel-local`](#deine-umgebung-bleibt-auf-deinem-rechner).
+
+Der Prompt `analyze_cve` liefert ein festes Format mit sieben Abschnitten. In Claude Code:
 
 ```
-/mcp__threat-intel__analyze_cve CVE-2021-44228 true German
+/mcp__threat-intel__analyze_cve CVE-2021-44228 German
 ```
 
-Die Argumente sind die CVE, ob deine Umgebung einbezogen wird (optional) und die Sprache (optional).
+Die Argumente sind die CVE und die Sprache (optional).
 
 | Tool | Zweck |
 |---|---|
-| `research_cve` | Alles in einem Aufruf, auf Wunsch mit deiner Umgebung |
+| `research_cve` | Alles in einem Aufruf |
 | `get_cve_facts` | NVD, CVE.org, CVSS, CWE, EPSS, CISA KEV, SSVC |
 | `get_advisories` | Microsoft, Red Hat, Ubuntu, dazu Links zu Advisories |
 | `find_exploits` | Exploit-DB, Nuclei, GitHub: nur Metadaten und Links, nie Code |
 | `search_community` | Hacker News, Bluesky, Mastodon, X, Reddit, RSS-Feeds |
-| `match_environment` | Gleicht eine CVE mit deiner Umgebungsdatei ab |
 
 So sieht ein [echter Beispielbericht](docs/test-report-CVE-2021-44228.md) aus.
 
 ### Belege lesen
 
-Jede Aussage nennt IDs. `S1` ist eine externe Quelle, `E1` eine eigene Angabe von dir.
+Jede Aussage nennt IDs. `S1` ist eine externe Quelle, `E1` eine eigene Angabe von dir und kommt nur im lokalen Bericht vor.
 
 | Stufe | Bedeutung |
 |---|---|
@@ -87,11 +87,47 @@ Jede Aussage nennt IDs. `S1` ist eine externe Quelle, `E1` eine eigene Angabe vo
 
 `url` ist die Adresse, die der Server wirklich abgerufen hat, oft eine JSON-API. `item_url` ist die Seite eines einzelnen Eintrags, etwa eines Posts. Liefert eine Quelle nur eine ID, baut der Server den Link daraus und setzt `item_url_derived`.
 
-## Deine Umgebung (optional)
+## Deine Umgebung: bleibt auf deinem Rechner
 
-1. Kopiere `environment.example.yaml` im Projektordner nach `environment.yaml`. Git ignoriert diese Datei. Für einen anderen Ort setzt du `THREAT_INTEL_ENV_FILE`.
+Die Sprachmodelle hinter Copilot und Claude Code laufen in der Cloud, überwiegend bei US-Anbietern. Schon der Satz „du bist betroffen“ würde ihnen etwas über dich verraten. Deshalb teilen sich zwei getrennte Programme die Arbeit:
+
+```mermaid
+flowchart LR
+  P[Öffentliche Quellen<br>NVD, CISA, Hersteller ...]
+  subgraph cloud [Cloud]
+    M[Sprachmodell]
+  end
+  subgraph pc [Dein Rechner]
+    S[threat-intel-mcp<br>kein Zugriff auf deine Umgebung]
+    L[threat-intel-local<br>kein Sprachmodell]
+    E[(environment.yaml)]
+    T[Dein Terminal<br>oder eine lokale Datei]
+  end
+  P -->|öffentliche Daten| S -->|allgemeine Belege| M
+  P -->|öffentliche Daten| L
+  E --> L --> T
+```
+
+Anfragen an die öffentlichen Quellen enthalten die CVE-ID und nichts über deine Umgebung.
+
+| | `threat-intel-mcp` | `threat-intel-local` |
+|---|---|---|
+| Frage | Wie funktioniert die CVE, wie dringend ist sie? | Betrifft sie **mich**, und bis wann muss ich handeln? |
+| Gestartet von | Copilot oder Claude Code | Dir, in deinem eigenen Terminal |
+| Sieht deine Umgebung | Nein. Der Code dafür wird gar nicht erst geladen | Ja |
+| Nutzt ein Sprachmodell | Ja, das in deinem Client | Nein. Feste Regeln gleichen die Daten ab |
+
+### Einrichten und nutzen
+
+1. Lege in deinem Benutzerordner den Ordner `.threat-intel` an und kopiere `environment.example.yaml` als `environment.yaml` hinein. Für einen anderen Ort setzt du `THREAT_INTEL_ENV_FILE`.
 2. Trage Produkte, Schutzmaßnahmen, Erkennungswerkzeuge und Patch-Fristen ein. Alle Felder sind optional. Versionen gehören in Anführungszeichen, weil YAML aus `2.10` sonst `2.1` macht.
-3. Änderungen wirken ohne Neustart. Fehler werden mit Feldname gemeldet.
+3. Öffne ein Terminal **außerhalb deines Editors**, wechsle in den Ordner dieses Projekts und führe aus:
+
+```
+uv run --frozen --no-dev threat-intel-local CVE-2021-44228
+```
+
+Mehrere CVE-IDs sind möglich. `--lang de` oder `--lang en` setzt die Sprache, `--output DATEI` schreibt in eine lokale Datei. Der Bericht zeigt betroffene Produkte mit Grund, deine Frist, passende Schutzmaßnahmen, Lücken und Workarounds der Hersteller, jeweils mit Beleg-IDs.
 
 | Ergebnis | Bedeutung |
 |---|---|
@@ -99,7 +135,57 @@ Jede Aussage nennt IDs. `S1` ist eine externe Quelle, `E1` eine eigene Angabe vo
 | Möglicherweise betroffen | Zum Beispiel fehlt die Version, der Name ist nur ähnlich, oder ein Distributionspaket könnte den Fix schon enthalten |
 | Kein Treffer in den gepflegten Daten | Heißt **nicht** „nicht betroffen“: Deine Liste kann unvollständig sein oder einen anderen Namen nutzen |
 
-> **Datenschutz:** Der Abgleich läuft auf deinem Rechner. Nichts aus dieser Datei geht an Quellen, Suchmaschinen, Logs oder den Cache. Die relevanten Einträge gehen aber **an das Sprachmodell deines Clients** und damit an dessen Anbieter. Trage keine Hostnamen, IP-Adressen, Personen oder Zugangsdaten ein. Der Server entfernt erkennbare IP-Adressen, E-Mail-Adressen und Passwörter aus der Antwort, aber das ist nur ein Sicherheitsnetz.
+### Was die Daten schützt
+
+- **Trennung:** Der MCP-Server hat kein Tool, keine Eingabe und keine Einstellung für die Umgebung. Nichts lässt sich versehentlich einschalten.
+- **Reihenfolge:** Das lokale Programm lädt zuerst die öffentlichen Daten, schließt alle Verbindungen und liest erst dann deine Datei.
+- **Orte:** Es verweigert Dateien in Projektordnern, die KI-Assistenten lesen können, und in bekannten Sync-Ordnern wie OneDrive, Dropbox oder iCloud.
+- **Terminals:** Es verweigert den Start in Claude Code und im Terminal von VS Code.
+
+### Was sich so nicht schützen lässt
+
+- **Ein KI-Assistent mit Zugriff auf deine Dateien.** Ein Agent unter deinem Benutzerkonto kann technisch jede Datei öffnen, die du öffnen kannst. Die Prüfungen oben verhindern Versehen, keine Absicht. Du kannst zusätzlich Sperrregeln setzen, aber [Claude Code](https://code.claude.com/docs/en/permissions) und [Copilot](https://docs.github.com/en/copilot/concepts/context/content-exclusion) beschreiben ihre Regeln selbst als keine Sicherheitsgrenze. **Für eine harte Grenze führst du `threat-intel-local` unter einem eigenen Benutzerkonto oder auf einem Rechner ohne KI-Assistenten aus** und erlaubst nur diesem Konto, die Datei zu lesen.
+- **Was du selbst eintippst oder einfügst.** Kopiere den lokalen Bericht nicht in einen KI-Chat.
+- **Die CVE-ID selbst.** Die Quellen und im Chat auch das Modell sehen, nach welchen CVEs du fragst. Schlägst du nur CVEs nach, die dich betreffen, gibt das Hinweise. Schlägst du auch andere nach, werden sie schwächer.
+- **Backups und unbekannte Sync-Programme.** Prüfe, ob sie den Ordner kopieren.
+
+Eine Sperrregel für Claude Code in `~/.claude/settings.json` als zusätzliche Schicht (nach der Dokumentation geschrieben, hier nicht getestet):
+
+```json
+{ "permissions": { "deny": ["Read(~/.threat-intel/**)", "Bash(threat-intel-local *)", "Bash(uv run *threat-intel-local *)"] } }
+```
+
+### Warum nicht anders
+
+| Möglichkeit | Daten bleiben auf dem Rechner? | Einschätzung |
+|---|---|---|
+| **Feste Regeln ohne Modell (gebaut)** | Ja | Nachvollziehbar, keine zusätzliche Hardware. Schreibt keinen freien Text |
+| Lokales Sprachmodell | Ja, wenn richtig eingerichtet | Spätere Ergänzung möglich, **nicht gebaut**. Braucht starke Hardware und macht Fehler. „Lokal“ allein beweist nichts: [Ollama](https://docs.ollama.com/cloud) bietet über seine lokale Schnittstelle auch Cloud-Modelle an. `OLLAMA_NO_CLOUD=1` [schaltet sie ab](https://docs.ollama.com/faq) |
+| Modell in einer europäischen Cloud | Nein | Anderes Recht, aber die Daten verlassen den Rechner trotzdem |
+| Pseudonyme an die Cloud schicken | Nein | Produkt, Version und Exposition sind gerade der sensible Teil |
+
+## Betriebskosten
+
+Stand 26. Dezember 2026. Preise ändern sich, prüfe die verlinkten Seiten. Mit „Annahme“ markierte Zeilen sind Beispiele, setze dort deine eigenen Zahlen ein.
+
+| Posten | Kosten | Grundlage |
+|---|---|---|
+| Diese Software, öffentliche Quellen | 0 | Open Source, Quellen ohne bezahlten Key genutzt |
+| Lokaler Bericht | 0 zusätzlich | Läuft auf deinem vorhandenen PC, im Test rund 1 Sekunde pro CVE |
+| Allgemeine Analyse im Chat | etwa 0,32 bis 0,49 US-Dollar pro Stück | Gemessen: 4 Analysen von CVE-2021-44228 in Claude Code mit Claude Opus 5.5, zu API-Preisen. Oft durch ein Abo abgedeckt |
+| GitHub Copilot Business | 19 US-Dollar pro Nutzer und Monat | [GitHub](https://docs.github.com/en/copilot/concepts/billing-and-usage/organizations-and-enterprises/seats-and-billing-cycles), enthält 1.900 AI Credits |
+| X als Quelle (standardmäßig aus) | 0,05 US-Dollar pro Abfrage mit 10 Posts | [X](https://docs.x.com/x-api/getting-started/pricing), 0,005 US-Dollar pro Post |
+| Pflege der Umgebungsdatei | 840 Euro im ersten Jahr | Annahme: 2 Stunden Einrichtung plus 1 Stunde pro Monat, 60 Euro pro Stunde |
+
+**Der größte Posten ist Arbeitszeit, nicht Technik.** Eine veraltete Datei liefert falsche Ergebnisse, plane die Pflege also ein.
+
+Nur falls du später ein lokales Sprachmodell ergänzt:
+
+| Posten | Kosten | Grundlage |
+|---|---|---|
+| Grafikkarte mit 16 GB | etwa 800 US-Dollar | [Preistracker](https://gpustories.com/prices/rtx-5060-ti-16gb/), stark schwankend |
+| Strom pro Analyse | etwa 1 Cent | Annahme: 300 W für 5 Minuten bei 37,3 ct/kWh |
+| Server im Dauerbetrieb | etwa 78 bis 163 Euro pro Jahr | Annahme: im Schnitt 50 W, bei 17,9 ct (kleine und mittlere Industrie) oder 37,3 ct (Haushalte), [BDEW](https://www.bdew.de/service/daten-und-grafiken/bdew-strompreisanalyse/) |
 
 ## Keys (optional)
 
@@ -122,7 +208,7 @@ Um Quellen oder Feeds an- und abzuschalten, kopiere `config.example.yaml` nach `
 ## Sicherheit
 
 - **Ausgehende Anfragen:** Nur HTTPS auf Port 443. Der Server löst Namen selbst auf, blockiert private Adressen und verbindet sich genau mit der geprüften Adresse, auch nach Redirects. Größe, Zeit und Anzahl der Anfragen sind begrenzt.
-- **Kleine Angriffsfläche:** Die Tools nehmen nur eine CVE-ID, eine Anzahl Tage und einen Ja/Nein-Schalter an. Manipulierter Text kann über sie keine Daten nach außen schicken.
+- **Kleine Angriffsfläche:** Die Tools nehmen nur eine CVE-ID und eine Anzahl Tage an. Manipulierter Text kann über sie keine Daten nach außen schicken.
 - **Abgerufene Texte sind nicht vertrauenswürdig:** Sie sind als Daten gekennzeichnet, bereinigt und gekürzt. **Das senkt das Risiko durch Prompt Injection, schließt sie aber nicht aus.** Sei vorsichtig, wenn andere Tools im selben Chat Daten senden oder etwas ändern können, und lass deren Rückfragen eingeschaltet.
 - **Keys** gehen nur an den jeweiligen Dienst und nie in Logs oder Antworten.
 

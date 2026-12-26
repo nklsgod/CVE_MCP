@@ -5,7 +5,6 @@
       "command": "uv",
       "args": ["run", "--frozen", "--no-dev", "threat-intel-mcp"],
       "env": {
-        "THREAT_INTEL_ENV_FILE": "${THREAT_INTEL_ENV_FILE:-}",
         "THREAT_INTEL_CONFIG_FILE": "${THREAT_INTEL_CONFIG_FILE:-}",
         "NVD_API_KEY": "${NVD_API_KEY:-}",
         "THREAT_INTEL_GITHUB_TOKEN": "${THREAT_INTEL_GITHUB_TOKEN:-}",

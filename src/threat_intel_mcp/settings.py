@@ -83,7 +83,6 @@ class Settings:
     x_bearer_token: str | None = field(default=None, repr=False)
     reddit_client_id: str | None = field(default=None, repr=False)
     reddit_client_secret: str | None = field(default=None, repr=False)
-    environment_file: Path | None = field(default=None, repr=False)
     config: Config = field(default_factory=Config)
 
     @classmethod
@@ -97,7 +96,6 @@ class Settings:
             return None if not value or value.startswith("${") else value
 
         config_file = get("THREAT_INTEL_CONFIG_FILE")
-        environment_file = get("THREAT_INTEL_ENV_FILE")
         return cls(
             nvd_api_key=get("NVD_API_KEY"),
             # A dedicated name, so a broad GITHUB_TOKEN from the shell is never picked up.
@@ -106,6 +104,5 @@ class Settings:
             x_bearer_token=get("X_BEARER_TOKEN"),
             reddit_client_id=get("REDDIT_CLIENT_ID"),
             reddit_client_secret=get("REDDIT_CLIENT_SECRET"),
-            environment_file=Path(environment_file).expanduser() if environment_file else None,
             config=load_model(Path(config_file).expanduser(), Config) if config_file else Config(),
         )

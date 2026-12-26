@@ -1,11 +1,12 @@
 # Example environment. All entries are fictional and every field is optional
 # (only `product` and `name` are needed inside a list entry).
 #
-# Copy this file to environment.yaml and point THREAT_INTEL_ENV_FILE to it.
+# Copy this file to .threat-intel/environment.yaml in your home directory, NOT into a project
+# folder: AI assistants in editors can read project files. Only the local program
+# threat-intel-local reads it. The MCP server and its language model never see it.
 #
-# PRIVACY: matching runs locally, and nothing from this file is sent to NVD, search engines or
-# other sources. But relevant entries are returned to the language model of your MCP client.
-# Do not enter host names, IP addresses, names of people or credentials.
+# Still leave out host names, IP addresses, names of people and credentials. The match does not
+# need them.
 
 products:
   - vendor: Apache

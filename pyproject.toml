@@ -21,6 +21,7 @@ dependencies = [
 
 [project.scripts]
 threat-intel-mcp = "threat_intel_mcp.__main__:main"
+threat-intel-local = "threat_intel_mcp.local:main"
 
 [dependency-groups]
 dev = ["pytest==9.2.0"]

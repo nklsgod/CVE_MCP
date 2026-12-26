@@ -1,21 +1,18 @@
 """The user's own environment and its match with a CVE.
 
-Everything here runs locally, after all requests are finished, and never gets an HTTP client.
-Environment data may only go into the answer, never into requests, logs or the cache. Tests check
-that.
+Only local.py may import this module. The MCP server must not, because its answers leave the
+computer. Tests check that.
 """
 
 import re
-from pathlib import Path
+from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
-from .safe_yaml import ConfigError, load_model
 from .sources.base import Item
 from .versions import AffectedProduct, parse_version
 
-DEFAULT_FILE = Path("environment.yaml")
 MAX_ITEMS = 2000
 
 Verdict = Literal["affected_per_own_data", "possibly_affected", "no_match"]
@@ -92,47 +89,23 @@ class OwnEvidence(BaseModel):
     content: dict[str, Any]
 
 
-class Match(BaseModel):
-    verdict: Verdict
-    reason: str
-    evidence: list[str] = Field(description="E = own statement, S = external source")
-
-
-class EnvironmentReport(BaseModel):
-    state: Literal["not_requested", "not_configured", "invalid", "no_cve_data", "checked"]
-    result: Verdict | None = Field(default=None, description="no_match never means 'not affected'")
-    note: str
-    matches: list[Match] = []
-    own_evidence: list[OwnEvidence] = []
-    errors: list[str] = []
-
-
-def load_environment(path: Path | None) -> Environment | None:
-    """Read the file on every call, so changes apply without a restart. None if there is no file."""
-    if path is None and not DEFAULT_FILE.exists():
-        return None
-    return load_model(path or DEFAULT_FILE, Environment)
-
-
-# --- Redaction: a safety net for data the README asks users to leave out.
-
-_SENSITIVE = [
-    (re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b"), "e-mail address"),
-    (re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"), "IP address"),
-    (re.compile(r"(?i)\b(?:password|passwort|kennwort|secret|token|api[_-]?key)\s*[:=]\s*\S+"), "credential"),
+Reason = Literal[
+    "no_version", "outside_ranges", "unclear_own_version", "unclear_source", "similar_name", "conditional", "in_range"
 ]
 
 
-def _redact(value: Any) -> Any:
-    if isinstance(value, dict):
-        # A four-part version such as 10.0.17763.1 looks like an IP address.
-        return {k: v if k == "version" else _redact(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_redact(v) for v in value]
-    if isinstance(value, str):
-        for pattern, name in _SENSITIVE:
-            value = pattern.sub(f"[{name} removed]", value)
-    return value
+class Match(BaseModel):
+    product: Product
+    verdict: Verdict
+    reason: Reason
+    evidence: list[str]  # E = own statement, S = external source
+
+
+@dataclass
+class MatchResult:
+    verdict: Verdict
+    matches: list[Match]
+    own_evidence: list[OwnEvidence]
 
 
 # --- Matching
@@ -173,51 +146,37 @@ def _name_match(own: Product, other: AffectedProduct) -> Literal["exact", "simil
 RANK: dict[Verdict, int] = {"affected_per_own_data": 2, "possibly_affected": 1, "no_match": 0}
 
 
-def _judge(own: Product, other: AffectedProduct, closeness: str) -> tuple[Verdict, str, Any]:
+def _judge(own: Product, other: AffectedProduct, closeness: str) -> tuple[Verdict, Reason, Any]:
     if own.version is None:
-        return "possibly_affected", "The product matches, but no version is maintained.", other.raw
+        return "possibly_affected", "no_version", other.raw
     status, raw = other.status(own.version)
     if status is False:
-        return "no_match", "The product matches, but the version is outside the ranges the source lists.", raw
+        return "no_match", "outside_ranges", raw
     if status is None:
-        if parse_version(own.version) is None:
-            why = "the version format cannot be compared reliably (e.g. distribution packages with backports)"
-        else:
-            why = "the source's version data does not allow a clear answer"
-        return "possibly_affected", f"The product matches, but {why}.", raw
+        why: Reason = "unclear_own_version" if parse_version(own.version) is None else "unclear_source"
+        return "possibly_affected", why, raw
     if closeness == "similar":
-        return "possibly_affected", "The version is in an affected range, but the product name is only similar.", raw
+        return "possibly_affected", "similar_name", raw
     if other.conditional:
-        return "possibly_affected", "In an affected range, but only together with a second component.", raw
-    return "affected_per_own_data", "Product and version are in an affected range.", raw
-
-
-NOTES: dict[Verdict, str] = {
-    "affected_per_own_data": "Affected according to the maintained data.",
-    "possibly_affected": "Possibly affected. See the reason for each entry.",
-    "no_match": "No match in the maintained data. This does not mean the environment is not affected.",
-}
+        return "possibly_affected", "conditional", raw
+    return "affected_per_own_data", "in_range", raw
 
 
 def match_environment(
     environment: Environment, affected: list[tuple[AffectedProduct, Item]]
-) -> tuple[EnvironmentReport, list[tuple[Match, Item, Any]]]:
-    """Return the report and, per match, the external item and statement it rests on."""
-    if not affected:
-        note = "No source delivered affected products for this CVE, so nothing could be compared."
-        return EnvironmentReport(state="no_cve_data", note=note), []
-
+) -> tuple[MatchResult, list[tuple[Match, Item, Any]]]:
+    """Return the result and, per match, the external item and statement it rests on."""
     own_evidence: list[OwnEvidence] = []
 
     def own(section: str, content: dict[str, Any]) -> str:
-        evidence = OwnEvidence(id=f"E{len(own_evidence) + 1}", section=section, content=_redact(content))
+        evidence = OwnEvidence(id=f"E{len(own_evidence) + 1}", section=section, content=content)
         own_evidence.append(evidence)
         return evidence.id
 
     links: list[tuple[Match, Item, Any]] = []
     matched: list[Product] = []
     for product in environment.products or []:
-        best: tuple[Verdict, str, Any, Item] | None = None
+        best: tuple[Verdict, Reason, Any, Item] | None = None
         for other, item in affected:
             closeness = _name_match(product, other)
             if closeness is None:
@@ -229,6 +188,7 @@ def match_environment(
             continue
         verdict, reason, raw, item = best
         match = Match(
+            product=product,
             verdict=verdict,
             reason=reason,
             evidence=[own("products", product.model_dump(exclude_none=True))],
@@ -251,26 +211,5 @@ def match_environment(
     for detection in environment.detection or []:
         own("detection", detection.model_dump(exclude_none=True))
 
-    result: Verdict = max((m.verdict for m, _, _ in links), key=lambda v: RANK[v], default="no_match")
-    note = NOTES[result] if environment.products else "No products are maintained. " + NOTES["no_match"]
-    report = EnvironmentReport(
-        state="checked", result=result, note=note, matches=[m for m, _, _ in links], own_evidence=own_evidence
-    )
-    return report, links
-
-
-def check_environment(
-    path: Path | None, affected: list[tuple[AffectedProduct, Item]]
-) -> tuple[EnvironmentReport, list[tuple[Match, Item, Any]]]:
-    try:
-        environment = load_environment(path)
-        if environment is None:
-            note = "No environment file is configured (THREAT_INTEL_ENV_FILE). The analysis has no environment part."
-            return EnvironmentReport(state="not_configured", note=note), []
-        return match_environment(environment, affected)
-    except ConfigError as exc:
-        return EnvironmentReport(state="invalid", note="The environment file has errors.", errors=exc.errors), []
-    except Exception as exc:
-        # Never let it propagate: the SDK would log the traceback, which may contain own data.
-        note = f"The environment could not be compared (internal error: {type(exc).__name__})."
-        return EnvironmentReport(state="invalid", note=note), []
+    verdict_all: Verdict = max((m.verdict for m, _, _ in links), key=lambda v: RANK[v], default="no_match")
+    return MatchResult(verdict_all, [m for m, _, _ in links], own_evidence), links
