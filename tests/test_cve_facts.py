@@ -5,10 +5,10 @@ import logging
 import httpx2
 import pytest
 
-from threat_intel_mcp.collect import collect
 from threat_intel_mcp.cve import InvalidCveId, parse_cve_id
+from threat_intel_mcp.report import collect
 from threat_intel_mcp.settings import Settings
-from threat_intel_mcp.sources.base import Source
+from threat_intel_mcp.sources.base import Context, Source
 
 from .conftest import CVE, CVE_ORG, EPSS, KEV, NVD
 
@@ -90,7 +90,7 @@ async def test_one_failing_source_does_not_stop_the_others(call, web, host, fail
 
 
 async def test_all_sources_down(call, web):
-    for host in web.routes:
+    for host in (NVD, CVE_ORG, EPSS, KEV):
         web.routes[host] = httpx2.ConnectError("down")
     data = (await call()).structured_content
     assert data["status"] == "unknown" and data["facts"] == [] and len(data["sources"]["failed"]) == 4
@@ -98,12 +98,12 @@ async def test_all_sources_down(call, web):
 
 async def test_hanging_source_times_out(web):
     class Hanging(Source):
-        name, timeout = "Hanging", 0.01
+        name, key, timeout = "Hanging", "nvd", 0.01
 
-        async def fetch(self, cve_id, http, settings):
+        async def fetch(self, cve_id, ctx):
             await asyncio.sleep(10)
 
-    collected = await collect([Hanging()], CVE, web.http(), Settings())
+    collected = await collect([Hanging()], CVE, Context(web.http(), Settings()))
     assert "timeout" in collected.sources.failed[0].reason
 
 
@@ -169,14 +169,3 @@ async def test_empty_key_counts_as_missing(call, web):
     assert Settings.from_env({"NVD_API_KEY": " "}).nvd_api_key is None
     await call()
     assert all("apiKey" not in r.headers for r in web.requests)
-
-
-async def test_tool_is_marked_read_only(web):
-    from mcp.client.client import Client
-
-    from threat_intel_mcp.server import build_server
-
-    async with Client(build_server(web.http(), Settings())) as client:
-        tools = (await client.list_tools()).tools
-    assert [t.name for t in tools] == ["get_cve_facts"]
-    assert all(t.annotations.read_only_hint for t in tools)

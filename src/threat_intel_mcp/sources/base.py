@@ -8,8 +8,18 @@ from ..http import Fetched, Http
 from ..models import Trust
 from ..sanitize import EXCERPT_LIMIT, clean_text, clean_url, clean_value
 from ..settings import Settings
+from ..versions import AffectedProduct
 
 RecordState = Literal["published", "reserved", "rejected", "absent"]
+
+
+@dataclass(frozen=True)
+class Context:
+    """What a source may use. Environment data is deliberately not part of it."""
+
+    http: Http
+    settings: Settings
+    days: int = 30
 
 
 @dataclass(eq=False)
@@ -24,6 +34,8 @@ class Item:
     trust: Trust
     excerpt: str
     truncated: bool
+    item_url: str | None = None
+    item_url_derived: bool = False
 
 
 @dataclass
@@ -50,6 +62,8 @@ class SourceResult:
     # Only set by the sources that hold the CVE record itself.
     record: RecordState | None = None
     has_record: bool = True
+    # Complete product data for the local environment match, not part of the answer.
+    affected: list[tuple[AffectedProduct, Item]] = field(default_factory=list)
 
     def item(
         self,
@@ -61,6 +75,8 @@ class SourceResult:
         author: str | None = None,
         published: str | None = None,
         limit: int = EXCERPT_LIMIT,
+        item_url: Any = None,
+        item_url_derived: bool = False,
     ) -> Item:
         text, truncated = clean_text(excerpt, limit)
         item = Item(
@@ -72,12 +88,17 @@ class SourceResult:
             trust=trust,
             excerpt=text,
             truncated=truncated,
+            item_url=clean_url(item_url),
+            item_url_derived=item_url_derived,
         )
         self.items.append(item)
         return item
 
     def add(self, name: str, value: Any, item: Item) -> None:
         self.findings.append(Finding(name, clean_value(value), [item]))
+
+    def add_all(self, name: str, value: Any, items: list[Item]) -> None:
+        self.findings.append(Finding(name, clean_value(value), list(items)))
 
     def link(self, url: Any, tags: Any, item: Item) -> None:
         cleaned = clean_url(url)
@@ -88,6 +109,7 @@ class SourceResult:
 
 class Source(ABC):
     name: str
+    key: str  # Name of the on/off switch in the configuration.
     timeout: float = 20.0
 
     def skip_reason(self, settings: Settings) -> str | None:
@@ -95,5 +117,5 @@ class Source(ABC):
         return None
 
     @abstractmethod
-    async def fetch(self, cve_id: str, http: Http, settings: Settings) -> SourceResult:
+    async def fetch(self, cve_id: str, ctx: Context) -> SourceResult:
         """Collect evidence. Raise SourceError on failure."""

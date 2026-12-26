@@ -142,7 +142,7 @@ class Fetched:
             raise SourceError("source returned invalid JSON") from exc
 
 
-class _RateLimit:
+class RateLimit:
     def __init__(self, calls: int, seconds: float):
         self.calls, self.seconds = calls, seconds
         self._times: deque[float] = deque()
@@ -178,7 +178,7 @@ class Http:
             headers={"User-Agent": f"threat-intel-mcp/{__version__}"},
         )
         self._rates = dict(rates or {})
-        self._limits: dict[str, _RateLimit] = {}
+        self._limits: dict[str, RateLimit] = {}
         self._cache: OrderedDict[str, tuple[float, Fetched]] = OrderedDict()
         self._locks: dict[str, asyncio.Lock] = {}
         self._retry_delay = retry_delay
@@ -206,7 +206,7 @@ class Http:
                 if hit and hit[0] > time.monotonic():
                     self._cache.move_to_end(key)
                     return replace(hit[1], from_cache=True)
-                fetched = await self._fetch(target, dict(headers or {}), max_bytes)
+                fetched = await self._fetch("GET", target, dict(headers or {}), max_bytes)
                 if fetched.status != 200 and fetched.status not in allow:
                     raise SourceError(f"HTTP {fetched.status}")
                 self._cache[key] = (time.monotonic() + ttl, fetched)
@@ -217,20 +217,34 @@ class Http:
             if not lock.locked():
                 self._locks.pop(key, None)
 
-    async def _fetch(self, url: httpx2.URL, headers: dict[str, str], max_bytes: int) -> Fetched:
+    async def post_form(self, url: str, data: Mapping[str, str], headers: Mapping[str, str]) -> Fetched:
+        """POST a form, only used to obtain an access token. Never cached, never redirected."""
+        fetched = await self._fetch("POST", httpx2.URL(url), dict(headers), MB, dict(data))
+        if fetched.status != 200:
+            raise SourceError(f"HTTP {fetched.status}")
+        return fetched
+
+    async def _fetch(
+        self,
+        method: str,
+        url: httpx2.URL,
+        headers: dict[str, str],
+        max_bytes: int,
+        data: dict[str, str] | None = None,
+    ) -> Fetched:
         retried = False
         redirects = 0
         while True:
             check_url(url)
             await self._limit(url.host).acquire()
             try:
-                async with self._client.stream("GET", url, headers=headers) as response:
+                async with self._client.stream(method, url, headers=headers, data=data) as response:
                     if response.status_code in RETRY_STATUS and not retried:
                         retried = True
                         await asyncio.sleep(self._retry_delay)
                         continue
                     location = response.headers.get("location")
-                    if response.is_redirect and location:
+                    if method == "GET" and response.is_redirect and location:
                         redirects += 1
                         if redirects > MAX_REDIRECTS:
                             raise SourceError("too many redirects")
@@ -259,7 +273,7 @@ class Http:
                 raise SourceError(f"response larger than {max_bytes // MB} MB")
         return bytes(body)
 
-    def _limit(self, host: str) -> _RateLimit:
+    def _limit(self, host: str) -> RateLimit:
         if host not in self._limits:
-            self._limits[host] = _RateLimit(*self._rates.get(host, DEFAULT_RATE))
+            self._limits[host] = RateLimit(*self._rates.get(host, DEFAULT_RATE))
         return self._limits[host]

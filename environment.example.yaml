@@ -1,0 +1,48 @@
+# Example environment. All entries are fictional and every field is optional
+# (only `product` and `name` are needed inside a list entry).
+#
+# Copy this file to environment.yaml and point THREAT_INTEL_ENV_FILE to it.
+#
+# PRIVACY: matching runs locally, and nothing from this file is sent to NVD, search engines or
+# other sources. But relevant entries are returned to the language model of your MCP client.
+# Do not enter host names, IP addresses, names of people or credentials.
+
+products:
+  - vendor: Apache
+    product: Log4j
+    version: "2.14.1"        # Always in quotes. Without quotes YAML turns 2.10 into 2.1.
+    count: 12
+    exposure: internet       # internet | internal (intern) | isolated (isoliert)
+    criticality: high        # low | medium | high | critical
+    note: Part of the fictional web shop
+
+  - vendor: Tukaani
+    product: xz
+    # No version: a CVE for this product is reported as "possibly affected".
+    exposure: internal
+
+controls:
+  - name: WAF
+    applies_to: [internet]   # Product, vendor or exposure. Empty or "all" = everything.
+    note: Blocks known attack patterns, runs in blocking mode
+  - name: EDR
+    applies_to: [all]
+  - name: MFA
+    applies_to: [VPN, admin access]
+  - name: Network segmentation
+    applies_to: [isolated]
+
+detection:
+  - tool: Example SIEM
+    query_language: KQL      # For example SPL, KQL, EQL or Sigma
+
+policies:
+  patch_deadline_days:       # Your own deadlines per urgency
+    actively_exploited: 2
+    critical: 7
+    high: 30
+    medium: 90
+    low: 180
+
+notes: >
+  Fictional example: changes in production need approval, except in an emergency.

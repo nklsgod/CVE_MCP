@@ -2,10 +2,10 @@
 
 from typing import Any
 
-from ..http import Fetched, Http, SourceError
+from ..http import Fetched, SourceError
 from ..sanitize import json_excerpt
-from ..settings import Settings
-from .base import Source, SourceResult
+from ..versions import from_cve_record
+from .base import Context, Source, SourceResult
 
 URL = "https://cveawg.mitre.org/api/cve/"
 MAX_PRODUCTS = 10
@@ -21,9 +21,10 @@ def _text(entries: list[dict[str, Any]]) -> str:
 
 class CveOrg(Source):
     name = "CVE.org"
+    key = "cve_org"
 
-    async def fetch(self, cve_id: str, http: Http, settings: Settings) -> SourceResult:
-        page = await http.get(URL + cve_id, allow=(404,))
+    async def fetch(self, cve_id: str, ctx: Context) -> SourceResult:
+        page = await ctx.http.get(URL + cve_id, allow=(404,))
         data = page.json()
         if page.status == 404:
             if data.get("error") != "CVE_RECORD_DNE":
@@ -72,6 +73,7 @@ class CveOrg(Source):
         item = result.item(
             self.name, page, json_excerpt(shown), trust="A", author=author, published=published, limit=4000
         )
+        result.affected += [(from_cve_record(entry), item) for entry in affected]
         result.add("affected", {"shown": shown, "total": len(affected)}, item)
 
     def _scoring(

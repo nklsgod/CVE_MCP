@@ -1,19 +1,19 @@
 """CISA Known Exploited Vulnerabilities catalog."""
 
-from ..http import MB, Http
+from ..http import MB
 from ..sanitize import json_excerpt
-from ..settings import Settings
-from .base import Source, SourceResult
+from .base import Context, Source, SourceResult
 
 URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 
 
 class CisaKev(Source):
     name = "CISA KEV"
+    key = "cisa_kev"
     timeout = 30.0
 
-    async def fetch(self, cve_id: str, http: Http, settings: Settings) -> SourceResult:
-        page = await http.get(URL, ttl=6 * 3600, max_bytes=20 * MB)
+    async def fetch(self, cve_id: str, ctx: Context) -> SourceResult:
+        page = await ctx.http.get(URL, ttl=6 * 3600, max_bytes=20 * MB)
         catalog = page.json()
         entry = next((v for v in catalog["vulnerabilities"] if v.get("cveID") == cve_id), None)
         if entry is None:

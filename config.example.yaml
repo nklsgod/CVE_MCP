@@ -1,0 +1,37 @@
+# Optional. Copy to config.yaml and point THREAT_INTEL_CONFIG_FILE to it.
+# The values below are the defaults. Changes need a restart of the server. No secrets in here.
+
+sources:
+  nvd: true
+  cve_org: true
+  epss: true
+  cisa_kev: true
+  msrc: true
+  redhat: true
+  ubuntu: true
+  exploit_db: true
+  nuclei: true
+  github: true
+  hacker_news: true
+  bluesky: true
+  mastodon: true     # Only runs with MASTODON_TOKEN.
+  rss: true
+  x: false           # Needs X_BEARER_TOKEN. X bills every post that is read.
+  reddit: false      # Needs REDDIT_CLIENT_ID and REDDIT_CLIENT_SECRET of an approved app.
+
+x_max_posts: 10      # Per query, 10 to 20.
+mastodon_instance: mastodon.social
+
+# This list replaces the default feeds. HTTPS only.
+# trust: B = known security firm or researcher, C = unconfirmed (default)
+rss_feeds:
+  - {name: SANS ISC, url: "https://isc.sans.edu/rssfeed_full.xml", trust: B}
+  - {name: Unit 42, url: "https://unit42.paloaltonetworks.com/feed/", trust: B}
+  - {name: Cisco Talos, url: "https://blog.talosintelligence.com/rss/", trust: B}
+  - {name: Rapid7, url: "https://www.rapid7.com/rss.xml", trust: B}
+  - {name: Microsoft Security, url: "https://www.microsoft.com/en-us/security/blog/feed/", trust: B}
+  - {name: Securelist, url: "https://securelist.com/feed/", trust: B}
+  - {name: GreyNoise, url: "https://www.greynoise.io/blog/rss.xml", trust: B}
+  - {name: watchTowr Labs, url: "https://labs.watchtowr.com/rss/", trust: B}
+  - {name: Project Zero, url: "https://projectzero.google/feed.xml", trust: B}
+  - {name: BleepingComputer, url: "https://www.bleepingcomputer.com/feed/", trust: C}

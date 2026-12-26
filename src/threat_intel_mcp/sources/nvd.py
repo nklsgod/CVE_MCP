@@ -3,10 +3,10 @@
 import re
 from typing import Any
 
-from ..http import Http, SourceError
+from ..http import SourceError
 from ..sanitize import json_excerpt
-from ..settings import Settings
-from .base import Source, SourceResult
+from ..versions import AffectedProduct, from_cpe_match, split_cpe
+from .base import Context, Source, SourceResult
 
 URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 MAX_CPES = 15
@@ -20,11 +20,12 @@ def _english(entries: list[dict[str, Any]]) -> str | None:
 
 class Nvd(Source):
     name = "NVD"
+    key = "nvd"
     timeout = 35.0
 
-    async def fetch(self, cve_id: str, http: Http, settings: Settings) -> SourceResult:
-        headers = {"apiKey": settings.nvd_api_key} if settings.nvd_api_key else None
-        page = await http.get(URL, params={"cveId": cve_id}, headers=headers, allow=(404,))
+    async def fetch(self, cve_id: str, ctx: Context) -> SourceResult:
+        headers = {"apiKey": ctx.settings.nvd_api_key} if ctx.settings.nvd_api_key else None
+        page = await ctx.http.get(URL, params={"cveId": cve_id}, headers=headers, allow=(404,))
         if page.status == 404:
             # NVD answers an unknown CVE with 200 and an empty list. 404 means a bad request or key.
             raise SourceError("HTTP 404: request rejected, check NVD_API_KEY if it is set")
@@ -86,24 +87,26 @@ class Nvd(Source):
         self, cve: dict[str, Any], page: Any, published: str | None, description: str, result: SourceResult
     ) -> None:
         keys = ("criteria", "versionStartIncluding", "versionStartExcluding", "versionEndIncluding", "versionEndExcluding")
-        matches = [
-            {k: match[k] for k in keys if k in match}
-            for config in cve.get("configurations", [])
-            for node in config.get("nodes", [])
-            for match in node.get("cpeMatch", [])
-            if match.get("vulnerable")
-        ]
+        matches: list[dict[str, Any]] = []
+        products: list[AffectedProduct] = []
+        for config in cve.get("configurations", []):
+            for node in config.get("nodes", []):
+                for match in node.get("cpeMatch", []):
+                    if match.get("vulnerable"):
+                        matches.append({k: match[k] for k in keys if k in match})
+                        products.append(from_cpe_match(matches[-1], conditional=config.get("operator") == "AND"))
         if not matches:
             return
         words = set(re.findall(r"[a-z0-9]+", description.lower()))
 
         def not_mentioned(match: dict[str, Any]) -> bool:
             # Popular libraries list hundreds of downstream products. Show the named ones first.
-            product = match["criteria"].split(":")[4]
+            product = split_cpe(match["criteria"])[4]
             return not words.intersection(p for p in re.split(r"[^a-z0-9]+", product.lower()) if len(p) > 2)
 
         shown = sorted(matches, key=not_mentioned)[:MAX_CPES]
         item = result.item(
             self.name, page, json_excerpt(shown), trust="A", author="NVD", published=published, limit=4000
         )
+        result.affected += [(product, item) for product in products]
         result.add("affected_cpe", {"shown": shown, "total": len(matches)}, item)
