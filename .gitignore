@@ -1,0 +1,16 @@
+# Local data and secrets
+.env
+.env.*
+!.env.example
+environment.yaml
+environment.yml
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
