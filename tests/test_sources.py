@@ -250,3 +250,12 @@ async def test_prompt(web):
                 await client.get_prompt("analyze_cve", bad)
             assert error.value.code == -32602
     assert web.requests == []
+
+
+async def test_client_configurations_agree_and_hold_no_secrets():
+    copilot = json.loads((ROOT / ".vscode/mcp.json").read_text())["servers"]["threat-intel"]
+    claude = json.loads((ROOT / ".mcp.json").read_text())["mcpServers"]["threat-intel"]
+    names = set(re.findall(r'get\("([A-Z_]+)"\)', (ROOT / "src/threat_intel_mcp/settings.py").read_text()))
+    assert copilot["env"] == {n: f"${{env:{n}}}" for n in names}
+    assert claude["env"] == {n: f"${{{n}:-}}" for n in names}
+    assert copilot["command"] == claude["command"] == "uv"

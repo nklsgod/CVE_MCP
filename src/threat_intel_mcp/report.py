@@ -60,7 +60,7 @@ class Report(BaseModel):
     not_documented: list[SkippedSource] = Field(description="Fields without evidence. Report them as not documented.")
     conflicts: list[Conflict]
     references: list[Reference]
-    references_total: int
+    references_total_all_sources: int
     evidence: list[Evidence]
     environment: EnvironmentReport
     sources: Sources
@@ -266,7 +266,7 @@ def build_report(
         not_documented=missing,
         conflicts=_conflicts(facts),
         references=ordered[:MAX_REFERENCES],
-        references_total=len(references),
+        references_total_all_sources=len(references),
         evidence=evidence,
         environment=environment,
         sources=collected.sources,
